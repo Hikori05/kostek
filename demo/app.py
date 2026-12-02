@@ -1,5 +1,6 @@
 import base64
 import io
+import sys
 from pathlib import Path
 
 import cv2
@@ -13,8 +14,13 @@ from fastapi.templating import Jinja2Templates
 from openpyxl import Workbook
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-BASE_DIR = Path(__file__).resolve().parent
-MODELS_DIR = BASE_DIR / "models"
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    _ext_models = Path(sys.executable).resolve().parent / "models"
+    MODELS_DIR = _ext_models if _ext_models.exists() else BASE_DIR / "models"
+else:
+    BASE_DIR = Path(__file__).resolve().parent
+    MODELS_DIR = BASE_DIR / "models"
 DEFAULT_MODEL = "kostek-v5s.onnx"
 
 IMGSZ = 640         # używane tylko, gdy model ma dynamiczny rozmiar wejścia

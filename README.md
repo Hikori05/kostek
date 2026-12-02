@@ -79,6 +79,37 @@ Skrypt automatycznie utworzy lokalne środowisko wirtualne `.venv` i zainstaluje
 
 ---
 
+## Wersja wykonywalna (Windows, Linux, macOS – bez instalacji Pythona)
+
+Projekt można uruchamiać także jako samodzielny plik wykonywalny (`Kostek.exe` / `Kostek`) zbudowany przez **PyInstaller** — po dwukliku sam startuje serwer i otwiera przeglądarkę pod adresem `http://127.0.0.1:8000` (nie wymaga zainstalowanego Pythona).
+
+### Automatyczne budowanie na Windows, Linux i macOS (GitHub Actions)
+Repozytorium zawiera gotowy workflow [`.github/workflows/build-release.yml`](.github/workflows/build-release.yml), który równolegle buduje paczki dla wszystkich 3 systemów (`Kostek-windows.zip`, `Kostek-linux.tar.gz`, `Kostek-macos.zip`):
+- **Ręcznie:** w repozytorium na GitHubie wejdź w zakładkę **Actions → Build Executables (Windows, Linux, macOS) → Run workflow** i pobierz gotowe paczki z sekcji *Artifacts*.
+- **Przez tag wersji (GitHub Release):** wypchnięcie tagu (np. `git tag v1.0.0 && git push origin v1.0.0`) automatycznie utworzy **Release** ze wszystkimi trzema paczkami do pobrania.
+
+### Budowanie lokalne (jednym skryptem na bieżący system)
+PyInstaller buduje binarkę na system, na którym go uruchamiasz (skrypty automatycznie tworzą `.venv`, doinstalowują PyInstallera, budują `Kostek` / `Kostek.exe` i pakują gotowe archiwum):
+
+- **Linux / macOS:**
+  ```bash
+  cd demo
+  bash build.sh
+  # Uruchomienie gotowego pliku:
+  ./dist/Kostek/Kostek
+  ```
+- **Windows (PowerShell / CMD):**
+  ```powershell
+  cd demo
+  .\build.bat
+  # Uruchomienie gotowego pliku:
+  .\dist\Kostek\Kostek.exe
+  ```
+
+*(Nowe modele `.onnx` można dorzucać także bez ponownego budowania — wystarczy utworzyć folder `models/` obok pliku `Kostek.exe` / `Kostek`.)*
+
+---
+
 ## Wyniki modeli (zbiór walidacyjny)
 
 | Model | Zbiór testowy | Błąd `P1` (kostka) | Średni błąd `ALL` | Średni błąd kąta TPA | Czas inferencji |

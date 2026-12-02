@@ -1,8 +1,12 @@
-# Środowiska i cache Pythona
+# Środowiska, cache i artefakty budowania (PyInstaller)
 venv/
 .venv/
 __pycache__/
 *.py[cod]
+dist/
+build/
+demo/dist/
+demo/build/
 
 # Dane medyczne, obrazy RTG, benchmarki i treningi (RODO / prawa autorskie)
 data/

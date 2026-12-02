@@ -1,0 +1,84 @@
+name: Build Executables (Windows, Linux, macOS)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows
+            os: windows-latest
+            archive: Kostek-windows.zip
+          - target: linux
+            os: ubuntu-latest
+            archive: Kostek-linux.tar.gz
+          - target: macos
+            os: macos-latest
+            archive: Kostek-macos.zip
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies and PyInstaller
+        working-directory: demo
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build executable with PyInstaller
+        working-directory: demo
+        run: pyinstaller kostek.spec --noconfirm
+
+      - name: Package Windows archive
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: Compress-Archive -Path demo/dist/Kostek -DestinationPath Kostek-windows.zip
+
+      - name: Package Linux archive
+        if: matrix.target == 'linux'
+        run: tar -czf Kostek-linux.tar.gz -C demo/dist Kostek
+
+      - name: Package macOS archive
+        if: matrix.target == 'macos'
+        run: (cd demo/dist && zip -r ../../Kostek-macos.zip Kostek)
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kostek-${{ matrix.target }}
+          path: ${{ matrix.archive }}
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-files/*
+          generate_release_notes: true
