@@ -1,16 +1,21 @@
 {% extends "base.html" %}
 
-{% block title %}Kostek AI – Wynik analizy{% endblock %}
+{% block title %}Kostek AI – Wynik i korekta pomiaru{% endblock %}
 {% block container_class %}wide{% endblock %}
 
 {% block content %}
-    <h1>Wynik analizy RTG</h1>
-    <p class="subtitle">Kliknij dowolne zdjęcie, aby otworzyć powiększenie (kółko myszy + przesuwanie).</p>
+    <h1>
+        Wynik analizy RTG
+        <span id="editedBadge" class="badge-edited">Skorygowano ręcznie</span>
+    </h1>
+    <p class="subtitle">
+        Chwyć myszką dowolny punkt <strong>P1–P4</strong>, aby dokładnie skorygować pomiar. Kąt TPA, łuki kątów na obrazie, tabela i eksport CSV/Excel aktualizują się na żywo.
+    </p>
 
     <div class="stats-grid">
         <div class="stat-card highlight">
             <div class="stat-label">Kąt nachylenia plateau (TPA)</div>
-            <div class="stat-value">
+            <div id="tpaDisplay" class="stat-value">
                 {% if tpa_angle is not none %}{{ tpa_angle }}°{% else %}Brak{% endif %}
             </div>
             <div class="stat-sub">Odchylenie linii plateau od prostopadłej (90°)</div>
@@ -18,169 +23,538 @@
 
         <div class="stat-card">
             <div class="stat-label">Kąt między osiami P1–P2 i P3–P4</div>
-            <div class="stat-value sm">
+            <div id="rawDisplay" class="stat-value sm">
                 {% if raw_angle is not none %}{{ raw_angle }}°{% else %}–{% endif %}
             </div>
-            <div class="stat-sub">Rozdzielczość: {{ width }} × {{ height }} px</div>
+            <div class="stat-sub">Rozdzielczość docelowa: {{ width }} × {{ height }} px</div>
         </div>
 
         <div class="stat-card">
             <div class="stat-label">Użyty model</div>
             <div class="stat-value sm">{{ model_used or "ONNX" }}</div>
-            <div class="stat-sub">Inferencja lokalna (ONNX Runtime)</div>
+            <div class="stat-sub">Plik docelowy: {{ filename }}</div>
         </div>
     </div>
 
     <div class="compare-grid">
         <figure class="img-card">
             <figcaption class="img-card-head">
-                Oryginał <span>Kliknij, aby przybliżyć</span>
+                {{ right_title }} <span id="zoomStatus">100%</span>
             </figcaption>
-            <img id="imgOrig"
-                 src="data:{{ mime_type }};base64,{{ orig_image_base64 }}"
-                 alt="Oryginalny obraz"
-                 class="image-preview zoomable"
-                 onclick="openZoom('orig')">
+            <div class="canvas-toolbar">
+                <button type="button" onclick="editorZoom(1.25)">+ Przybliż</button>
+                <button type="button" onclick="editorZoom(0.8)">− Oddal</button>
+                <button type="button" class="btn-secondary" onclick="editorResetView()">Widok 100%</button>
+                <button type="button" class="btn-secondary" onclick="resetPointsToAI()">Resetuj punkty do AI</button>
+                <button type="button" class="btn-secondary" onclick="openFullscreenEditor()">⛶ Pełny ekran</button>
+            </div>
+            <div id="editorWrap" class="editor-wrap">
+                <canvas id="editorCanvas"></canvas>
+            </div>
         </figure>
 
         <figure class="img-card">
             <figcaption class="img-card-head">
-                Wynik detekcji <span>Kliknij, aby przybliżyć</span>
+                {{ left_title }} <span>Kliknij, aby powiększyć</span>
             </figcaption>
-            <img id="imgResult"
-                 src="data:{{ mime_type }};base64,{{ image_base64 }}"
-                 alt="Przetworzony obraz"
+            <img id="imgLeft"
+                 src="data:{{ mime_type }};base64,{{ left_image_base64 }}"
+                 alt="{{ left_title }}"
                  class="image-preview zoomable"
-                 onclick="openZoom('result')">
+                 onclick="openLeftZoom()">
         </figure>
     </div>
 
     <div class="legend">
         <span><i class="dot" style="background:#ffc800;"></i>Oś piszczeli (P1–P2)</span>
         <span><i class="dot" style="background:#00ff00;"></i>Plateau piszczeli (P3–P4)</span>
-        <span><i class="dot" style="background:#ff0000;"></i>Wykryte punkty anatomiczne</span>
+        <span><i class="dot" style="background:#38bdf8;"></i>Linia 90° i kąt TPA</span>
+        <span><i class="dot" style="background:#e879f9;"></i>Kąt między liniami</span>
+        <span><i class="dot" style="background:#ff0000;"></i>Punkty do przesuwania (scroll = zoom)</span>
     </div>
 
-    {% if points %}
-        <h2>Współrzędne punktów kluczowych</h2>
-        <div class="table-wrap">
-            <table class="points-table">
-                <thead>
-                    <tr>
-                        <th>Punkt</th>
-                        <th>X [px]</th>
-                        <th>Y [px]</th>
-                        {% if has_conf %}<th>Pewność</th>{% endif %}
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for p in points %}
-                    <tr>
-                        <td>{{ p.name }}</td>
-                        <td>{{ p.x }}</td>
-                        <td>{{ p.y }}</td>
-                        {% if has_conf %}
-                            <td>
-                                {% if p.conf is not none %}
-                                    <span class="conf-bar">
-                                        <span class="conf-track"><span class="conf-fill" style="width: {{ p.conf }}%;"></span></span>
-                                        {{ p.conf }}%
-                                    </span>
-                                {% else %}–{% endif %}
-                            </td>
-                        {% endif %}
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
-        <p class="points-note">
-            Współrzędne podane w pikselach oryginalnego obrazu ({{ width }} × {{ height }} px); punkt (0, 0) to lewy górny róg.
-        </p>
-    {% else %}
-        <p class="points-note">Nie wykryto punktów anatomicznych na tym obrazie.</p>
-    {% endif %}
+    <h2>Współrzędne punktów kluczowych (na żywo)</h2>
+    <div class="table-wrap">
+        <table class="points-table">
+            <thead>
+                <tr>
+                    <th>Punkt</th>
+                    <th>X [px]</th>
+                    <th>Y [px]</th>
+                    <th>Pewność AI</th>
+                </tr>
+            </thead>
+            <tbody id="pointsTableBody"></tbody>
+        </table>
+    </div>
+    <p class="points-note">
+        Współrzędne podane w pikselach obrazu <strong>{{ filename }}</strong> ({{ width }} × {{ height }} px); (0, 0) to lewy górny róg.
+    </p>
 
     <div class="actions">
-        <a href="data:{{ mime_type }};base64,{{ image_base64 }}"
-           download="{{ download_stem }}_wynik.jpg"
-           class="btn">Pobierz obraz (JPG)</a>
-        <a href="data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,{{ excel_base64 }}"
-           download="{{ download_stem }}_tpa.xlsx"
-           class="btn btn-green">Pobierz raport (Excel)</a>
+        <button type="button" class="btn btn-green" onclick="downloadCSV()">Pobierz CSV</button>
+        <button type="button" class="btn" onclick="downloadExcel()">Pobierz raport (Excel)</button>
+        <button type="button" class="btn btn-secondary" onclick="downloadAnnotatedJPG()">Pobierz obraz (JPG)</button>
         <a href="/" class="btn btn-secondary">Nowe zdjęcie</a>
     </div>
 
+    <!-- Lightbox podglądu lewego obrazu -->
     <div id="lightbox" class="lightbox" role="dialog" aria-label="Powiększenie zdjęcia">
         <div class="lightbox-bar">
-            <button type="button" class="btn-secondary" onclick="setZoomSrc('orig')">Oryginał</button>
-            <button type="button" class="btn-secondary" onclick="setZoomSrc('result')">Wynik</button>
-            <button type="button" onclick="zoomBy(1.25)">+ Przybliż</button>
-            <button type="button" onclick="zoomBy(0.8)">− Oddal</button>
-            <button type="button" class="btn-secondary" onclick="resetZoom()">Reset (100%)</button>
-            <span id="zoomLabel" class="points-note" style="margin: 0; min-width: 52px;">100%</span>
-            <button type="button" onclick="closeZoom()" style="background: #ef4444; color: #fff;">✕ Zamknij</button>
+            <button type="button" onclick="lbZoom(1.25)">+ Przybliż</button>
+            <button type="button" onclick="lbZoom(0.8)">− Oddal</button>
+            <button type="button" class="btn-secondary" onclick="lbReset()">Reset (100%)</button>
+            <span id="lbLabel" class="points-note" style="margin: 0; min-width: 52px;">100%</span>
+            <button type="button" onclick="closeLeftZoom()" style="background: #ef4444; color: #fff;">✕ Zamknij</button>
         </div>
-        <div id="lightboxStage" class="lightbox-stage">
-            <img id="lightboxImg" src="" alt="Powiększony podgląd">
+        <div id="lbStage" class="lightbox-stage">
+            <img id="lbImg" src="" alt="Powiększenie">
         </div>
     </div>
 
     <script>
-        let scale = 1, tx = 0, ty = 0, dragging = false, sx = 0, sy = 0;
-        const lb = document.getElementById("lightbox");
-        const stage = document.getElementById("lightboxStage");
-        const lbImg = document.getElementById("lightboxImg");
-        const zoomLabel = document.getElementById("zoomLabel");
+        const IMG_W = {{ width }};
+        const IMG_H = {{ height }};
+        const FILENAME = {{ filename | tojson }};
+        const DOWNLOAD_STEM = {{ download_stem | tojson }};
+        const MODEL_USED = {{ model_used | tojson }};
+        const INITIAL_POINTS = {{ points | tojson }};
+        const TARGET_SRC = "data:{{ mime_type }};base64,{{ target_image_base64 }}";
 
-        function applyTransform() {
-            lbImg.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
-            zoomLabel.textContent = Math.round(scale * 100) + "%";
-        }
-        function resetZoom() { scale = 1; tx = 0; ty = 0; applyTransform(); }
-        function setZoomSrc(which) {
-            lbImg.src = document.getElementById(which === "orig" ? "imgOrig" : "imgResult").src;
-        }
-        function openZoom(which) {
-            setZoomSrc(which);
-            resetZoom();
-            lb.classList.add("open");
-        }
-        function closeZoom() { lb.classList.remove("open"); }
-        function zoomBy(factor) {
-            scale = Math.min(8, Math.max(1, scale * factor));
-            if (scale === 1) { tx = 0; ty = 0; }
-            applyTransform();
+        // Jeśli model nic nie wykrył, dajemy startowe 4 punkty na środku, żeby użytkownik mógł je ustawić
+        const defaultPts = () => [
+            { name: "P1", x: +(IMG_W * 0.50).toFixed(1), y: +(IMG_H * 0.80).toFixed(1), conf: null },
+            { name: "P2", x: +(IMG_W * 0.50).toFixed(1), y: +(IMG_H * 0.25).toFixed(1), conf: null },
+            { name: "P3", x: +(IMG_W * 0.42).toFixed(1), y: +(IMG_H * 0.24).toFixed(1), conf: null },
+            { name: "P4", x: +(IMG_W * 0.58).toFixed(1), y: +(IMG_H * 0.28).toFixed(1), conf: null },
+        ];
+
+        const aiPoints = INITIAL_POINTS.length === 4 ? INITIAL_POINTS : defaultPts();
+        let points = aiPoints.map(p => ({ ...p }));
+        let isEdited = false;
+
+        // Stan widoku canvasa
+        const wrap = document.getElementById("editorWrap");
+        const canvas = document.getElementById("editorCanvas");
+        const ctx = canvas.getContext("2d");
+        const bgImg = new Image();
+        let viewScale = 1.0, panX = 0, panY = 0;
+
+        // Stan przeciągania: null | {type:'point', idx} | {type:'line', idxs:[a,b], lastX, lastY} | {type:'pan', sx, sy}
+        let drag = null;
+        let hoverTarget = null;
+
+        function calcTPA(pts) {
+            if (pts.length < 4) return { tpa: null, raw: null };
+            const vx1 = pts[1].x - pts[0].x, vy1 = pts[1].y - pts[0].y;
+            const vx2 = pts[3].x - pts[2].x, vy2 = pts[3].y - pts[2].y;
+            const denom = Math.hypot(vx1, vy1) * Math.hypot(vx2, vy2);
+            if (denom < 1e-9) return { tpa: null, raw: null };
+            const cosA = Math.max(-1, Math.min(1, (vx1 * vx2 + vy1 * vy2) / denom));
+            const theta = Math.acos(cosA) * (180 / Math.PI);
+            return { tpa: +(theta - 90).toFixed(1), raw: +theta.toFixed(1) };
         }
 
-        stage.addEventListener("wheel", (e) => {
+        function getBaseTransform() {
+            const cw = canvas.width, ch = canvas.height;
+            const fit = Math.min(cw / IMG_W, ch / IMG_H);
+            const s = fit * viewScale;
+            const ox = (cw - IMG_W * s) / 2 + panX;
+            const oy = (ch - IMG_H * s) / 2 + panY;
+            return { s, ox, oy };
+        }
+
+        function imgToScreen(ix, iy) {
+            const { s, ox, oy } = getBaseTransform();
+            return { x: ox + ix * s, y: oy + iy * s };
+        }
+
+        function screenToImg(sx, sy) {
+            const { s, ox, oy } = getBaseTransform();
+            return {
+                x: Math.max(0, Math.min(IMG_W, (sx - ox) / s)),
+                y: Math.max(0, Math.min(IMG_H, (sy - oy) / s)),
+            };
+        }
+
+        function distToSegment(px, py, x1, y1, x2, y2) {
+            const dx = x2 - x1, dy = y2 - y1;
+            const l2 = dx * dx + dy * dy;
+            if (l2 === 0) return Math.hypot(px - x1, py - y1);
+            let t = ((px - x1) * dx + (py - y1) * dy) / l2;
+            t = Math.max(0, Math.min(1, t));
+            return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+        }
+
+        function hitTest(sx, sy) {
+            // Przesuwamy wyłącznie punkty P1..P4 (bez chwytania całych linii)
+            for (let i = 0; i < points.length; i++) {
+                const sp = imgToScreen(points[i].x, points[i].y);
+                if (Math.hypot(sx - sp.x, sy - sp.y) <= 15) {
+                    return { type: "point", idx: i };
+                }
+            }
+            return null;
+        }
+
+        function lineIntersection(a, b, c, d) {
+            const dx1 = b.x - a.x, dy1 = b.y - a.y;
+            const dx2 = d.x - c.x, dy2 = d.y - c.y;
+            const det = dx1 * dy2 - dy1 * dx2;
+            if (Math.abs(det) < 1e-6) return null;
+            const t = ((c.x - a.x) * dy2 - (c.y - a.y) * dx2) / det;
+            return { x: a.x + t * dx1, y: a.y + t * dy1 };
+        }
+
+        function drawShortestArc(c2d, cx, cy, radius, a1, a2) {
+            let diff = a2 - a1;
+            while (diff > Math.PI) diff -= 2 * Math.PI;
+            while (diff < -Math.PI) diff += 2 * Math.PI;
+            c2d.beginPath();
+            c2d.arc(cx, cy, radius, a1, a1 + diff, diff < 0);
+            c2d.stroke();
+            return a1 + diff / 2;
+        }
+
+        function drawAngleVisuals(c2d, p0, p1, p2, p3, unit, tpa, raw) {
+            if (tpa === null) return;
+            const inter = lineIntersection(p0, p1, p2, p3);
+            if (!inter) return;
+
+            // Wektor osi w dół (od kolana P2 w stronę kostki P1) oraz wektor plateau (P3 -> P4)
+            const aAxisDown = Math.atan2(p0.y - p1.y, p0.x - p1.x);
+            const aPlat = Math.atan2(p3.y - p2.y, p3.x - p2.x);
+
+            // Wybierz prostopadłą do osi, która jest najbliżej wektora plateau (P3->P4)
+            const perp1 = aAxisDown + Math.PI / 2;
+            const perp2 = aAxisDown - Math.PI / 2;
+            const angDiff = (u, v) => Math.abs(Math.atan2(Math.sin(u - v), Math.cos(u - v)));
+            const aPerp = angDiff(perp1, aPlat) <= angDiff(perp2, aPlat) ? perp1 : perp2;
+
+            const platLen = Math.hypot(p3.x - p2.x, p3.y - p2.y);
+            const perpLen = Math.max(45 * unit, platLen * 0.65);
+
+            // 1. Przerywana linia prostopadła 90° do osi piszczeli
+            c2d.save();
+            c2d.setLineDash([6 * unit, 4 * unit]);
+            c2d.strokeStyle = "rgba(56, 189, 248, 0.85)";
+            c2d.lineWidth = 1.6 * unit;
+            c2d.beginPath();
+            c2d.moveTo(inter.x - Math.cos(aPerp) * perpLen * 0.45, inter.y - Math.sin(aPerp) * perpLen * 0.45);
+            c2d.lineTo(inter.x + Math.cos(aPerp) * perpLen, inter.y + Math.sin(aPerp) * perpLen);
+            c2d.stroke();
+            c2d.restore();
+
+            // 2. Łuk kąta między osiami (fioletowy, między osią w dół a linią plateau)
+            const rInner = Math.max(22 * unit, Math.min(48 * unit, platLen * 0.35));
+            c2d.strokeStyle = "#e879f9";
+            c2d.lineWidth = 2.0 * unit;
+            const midBetween = drawShortestArc(c2d, inter.x, inter.y, rInner, aAxisDown, aPlat);
+            const acuteDeg = +(180 - raw).toFixed(1);
+            const fontSmall = `bold ${Math.round(11 * unit)}px system-ui, sans-serif`;
+            c2d.font = fontSmall;
+            const bx = inter.x + Math.cos(midBetween) * (rInner + 14 * unit);
+            const by = inter.y + Math.sin(midBetween) * (rInner + 14 * unit);
+            c2d.lineWidth = 3 * unit;
+            c2d.strokeStyle = "#000000";
+            c2d.strokeText(`${acuteDeg}°`, bx - 12 * unit, by + 4 * unit);
+            c2d.fillStyle = "#f0abfc";
+            c2d.fillText(`${acuteDeg}°`, bx - 12 * unit, by + 4 * unit);
+
+            // 3. Łuk kąta TPA (cyjanowy, między linią 90° a plateau)
+            const rTpa = Math.max(36 * unit, Math.min(72 * unit, platLen * 0.52));
+            c2d.strokeStyle = "#38bdf8";
+            c2d.lineWidth = 2.4 * unit;
+            const midTpa = drawShortestArc(c2d, inter.x, inter.y, rTpa, aPerp, aPlat);
+            const tx = inter.x + Math.cos(midTpa) * (rTpa + 16 * unit);
+            const ty = inter.y + Math.sin(midTpa) * (rTpa + 16 * unit);
+            c2d.font = `bold ${Math.round(12 * unit)}px system-ui, sans-serif`;
+            c2d.lineWidth = 3.2 * unit;
+            c2d.strokeStyle = "#000000";
+            c2d.strokeText(`TPA ${tpa.toFixed(1)}°`, tx, ty + 4 * unit);
+            c2d.fillStyle = "#38bdf8";
+            c2d.fillText(`TPA ${tpa.toFixed(1)}°`, tx, ty + 4 * unit);
+        }
+
+        function resizeCanvas() {
+            const rect = wrap.getBoundingClientRect();
+            const dpr = window.devicePixelRatio || 1;
+            canvas.width = Math.max(1, Math.round(rect.width * dpr));
+            canvas.height = Math.max(1, Math.round(rect.height * dpr));
+            drawEditor();
+        }
+
+        function drawEditor() {
+            const cw = canvas.width, ch = canvas.height;
+            ctx.clearRect(0, 0, cw, ch);
+            if (!bgImg.complete || !bgImg.naturalWidth) return;
+
+            const dpr = window.devicePixelRatio || 1;
+            const { s, ox, oy } = getBaseTransform();
+            ctx.drawImage(bgImg, ox, oy, IMG_W * s, IMG_H * s);
+
+            // Linie P1-P2 (żółta) i P3-P4 (zielona)
+            const p0 = imgToScreen(points[0].x, points[0].y);
+            const p1 = imgToScreen(points[1].x, points[1].y);
+            const p2 = imgToScreen(points[2].x, points[2].y);
+            const p3 = imgToScreen(points[3].x, points[3].y);
+
+            const drawLine = (a, b, color) => {
+                ctx.beginPath();
+                ctx.moveTo(a.x, a.y);
+                ctx.lineTo(b.x, b.y);
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 2.4 * dpr;
+                ctx.stroke();
+            };
+
+            drawLine(p0, p1, "#ffc800");
+            drawLine(p2, p3, "#00ff00");
+
+            // Łuki i podpisy kątów bezpośrednio przy przecięciu linii
+            const { tpa, raw } = calcTPA(points);
+            drawAngleVisuals(ctx, p0, p1, p2, p3, dpr, tpa, raw);
+
+            // Punkty P1..P4
+            for (let i = 0; i < points.length; i++) {
+                const sp = imgToScreen(points[i].x, points[i].y);
+                const active = (hoverTarget?.type === "point" && hoverTarget.idx === i) || (drag?.type === "point" && drag.idx === i);
+                const rad = (active ? 7.5 : 5.5) * dpr;
+
+                ctx.beginPath();
+                ctx.arc(sp.x, sp.y, rad, 0, Math.PI * 2);
+                ctx.fillStyle = active ? "#38bdf8" : "#ff1e1e";
+                ctx.fill();
+                ctx.lineWidth = 1.8 * dpr;
+                ctx.strokeStyle = "#ffffff";
+                ctx.stroke();
+
+                ctx.font = `bold ${Math.round(13 * dpr)}px system-ui, sans-serif`;
+                ctx.lineWidth = 3 * dpr;
+                ctx.strokeStyle = "#000000";
+                ctx.strokeText(points[i].name, sp.x + rad + 5 * dpr, sp.y - rad * 0.4);
+                ctx.fillStyle = "#ffffff";
+                ctx.fillText(points[i].name, sp.x + rad + 5 * dpr, sp.y - rad * 0.4);
+            }
+
+            // Podpis TPA w lewym górnym rogu canvasa
+            if (tpa !== null) {
+                ctx.font = `bold ${Math.round(16 * dpr)}px system-ui, sans-serif`;
+                const txt = `TPA: ${tpa.toFixed(1)}°`;
+                ctx.lineWidth = 3.5 * dpr;
+                ctx.strokeStyle = "#000000";
+                ctx.strokeText(txt, 14 * dpr, 26 * dpr);
+                ctx.fillStyle = "#38bdf8";
+                ctx.fillText(txt, 14 * dpr, 26 * dpr);
+            }
+
+            document.getElementById("zoomStatus").textContent = Math.round(viewScale * 100) + "%";
+        }
+
+        function updateUI() {
+            const { tpa, raw } = calcTPA(points);
+            document.getElementById("tpaDisplay").textContent = tpa !== null ? `${tpa.toFixed(1)}°` : "Brak";
+            document.getElementById("rawDisplay").textContent = raw !== null ? `${raw.toFixed(1)}°` : "–";
+            document.getElementById("editedBadge").classList.toggle("visible", isEdited);
+
+            const tb = document.getElementById("pointsTableBody");
+            tb.innerHTML = points.map(p => `
+                <tr>
+                    <td>${p.name}</td>
+                    <td>${p.x.toFixed(1)}</td>
+                    <td>${p.y.toFixed(1)}</td>
+                    <td>${p.conf !== null && p.conf !== undefined ? `
+                        <span class="conf-bar">
+                            <span class="conf-track"><span class="conf-fill" style="width:${p.conf}%"></span></span>
+                            ${p.conf}%
+                        </span>` : "ręczny"}</td>
+                </tr>
+            `).join("");
+            drawEditor();
+        }
+
+        function canvasPos(e) {
+            const rect = canvas.getBoundingClientRect();
+            const dpr = window.devicePixelRatio || 1;
+            return { x: (e.clientX - rect.left) * dpr, y: (e.clientY - rect.top) * dpr };
+        }
+
+        canvas.addEventListener("pointerdown", (e) => {
+            canvas.setPointerCapture(e.pointerId);
+            const pos = canvasPos(e);
+            const hit = hitTest(pos.x, pos.y);
+            if (hit && hit.type === "point") {
+                drag = { type: "point", idx: hit.idx };
+            } else {
+                drag = { type: "pan", sx: pos.x - panX, sy: pos.y - panY };
+            }
+            drawEditor();
+        });
+
+        canvas.addEventListener("pointermove", (e) => {
+            const pos = canvasPos(e);
+            if (!drag) {
+                hoverTarget = hitTest(pos.x, pos.y);
+                canvas.style.cursor = hoverTarget ? "move" : (viewScale > 1 ? "grab" : "default");
+                drawEditor();
+                return;
+            }
+            if (drag.type === "point") {
+                const ip = screenToImg(pos.x, pos.y);
+                points[drag.idx].x = +ip.x.toFixed(1);
+                points[drag.idx].y = +ip.y.toFixed(1);
+                isEdited = true;
+                updateUI();
+            } else if (drag.type === "pan") {
+                panX = pos.x - drag.sx;
+                panY = pos.y - drag.sy;
+                drawEditor();
+            }
+        });
+
+        canvas.addEventListener("pointerup", () => { drag = null; drawEditor(); });
+        canvas.addEventListener("pointercancel", () => { drag = null; drawEditor(); });
+
+        canvas.addEventListener("wheel", (e) => {
             e.preventDefault();
-            zoomBy(e.deltaY < 0 ? 1.18 : 0.85);
+            editorZoom(e.deltaY < 0 ? 1.18 : 0.85);
         }, { passive: false });
 
-        stage.addEventListener("mousedown", (e) => {
-            if (scale <= 1) return;
-            dragging = true;
-            sx = e.clientX - tx;
-            sy = e.clientY - ty;
-            stage.classList.add("dragging");
-        });
-        window.addEventListener("mousemove", (e) => {
-            if (!dragging) return;
-            tx = e.clientX - sx;
-            ty = e.clientY - sy;
-            applyTransform();
-        });
-        window.addEventListener("mouseup", () => {
-            dragging = false;
-            stage.classList.remove("dragging");
-        });
-        window.addEventListener("keydown", (e) => {
-            if (!lb.classList.contains("open")) return;
-            if (e.key === "Escape") closeZoom();
-            if (e.key === "+" || e.key === "=") zoomBy(1.25);
-            if (e.key === "-") zoomBy(0.8);
-            if (e.key === "0") resetZoom();
-        });
+        function editorZoom(factor) {
+            viewScale = Math.min(8, Math.max(1, viewScale * factor));
+            if (viewScale === 1) { panX = 0; panY = 0; }
+            drawEditor();
+        }
+        function editorResetView() { viewScale = 1; panX = 0; panY = 0; drawEditor(); }
+        function resetPointsToAI() {
+            points = aiPoints.map(p => ({ ...p }));
+            isEdited = false;
+            updateUI();
+        }
+        function openFullscreenEditor() {
+            if (!document.fullscreenElement) wrap.requestFullscreen?.();
+            else document.exitFullscreen?.();
+        }
+        document.addEventListener("fullscreenchange", resizeCanvas);
+        window.addEventListener("resize", resizeCanvas);
+
+        // ---------------- EKSPORT CSV (z aktualnych / poprawionych punktów)
+        function downloadCSV() {
+            const { tpa } = calcTPA(points);
+            const header = "image,P1-x,P1-y,P2-x,P2-y,P3-x,P3-y,P4-x,P4-y,width,height,tpa_deg";
+            const row = [
+                `"${FILENAME.replace(/"/g, '""')}"`,
+                points[0].x.toFixed(1), points[0].y.toFixed(1),
+                points[1].x.toFixed(1), points[1].y.toFixed(1),
+                points[2].x.toFixed(1), points[2].y.toFixed(1),
+                points[3].x.toFixed(1), points[3].y.toFixed(1),
+                IMG_W, IMG_H,
+                tpa !== null ? tpa.toFixed(1) : ""
+            ].join(",");
+            const blob = new Blob([header + "\n" + row + "\n"], { type: "text/csv;charset=utf-8;" });
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = `${DOWNLOAD_STEM}_punkty.csv`;
+            a.click();
+        }
+
+        // ---------------- EKSPORT EXCEL (z aktualnych / poprawionych punktów)
+        async function downloadExcel() {
+            const res = await fetch("/api/export/xlsx", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    filename: FILENAME,
+                    model_used: MODEL_USED + (isEdited ? " + korekta ręczna" : ""),
+                    width: IMG_W,
+                    height: IMG_H,
+                    points: points,
+                }),
+            });
+            if (!res.ok) return alert("Błąd generowania pliku Excel.");
+            const blob = await res.blob();
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = `${DOWNLOAD_STEM}_tpa.xlsx`;
+            a.click();
+        }
+
+        // ---------------- EKSPORT OBRAZU JPG (pełna rozdzielczość z aktualnymi punktami)
+        function downloadAnnotatedJPG() {
+            const off = document.createElement("canvas");
+            off.width = IMG_W;
+            off.height = IMG_H;
+            const octx = off.getContext("2d");
+            octx.drawImage(bgImg, 0, 0, IMG_W, IMG_H);
+
+            const base = Math.min(IMG_W, IMG_H);
+            const lw = Math.max(2, Math.floor(base / 450));
+            const rad = Math.max(4, Math.round(lw * 1.4));
+            const fs = Math.max(16, Math.floor(base / 55));
+
+            octx.lineWidth = lw;
+            octx.strokeStyle = "#ffc800";
+            octx.beginPath(); octx.moveTo(points[0].x, points[0].y); octx.lineTo(points[1].x, points[1].y); octx.stroke();
+
+            octx.strokeStyle = "#00ff00";
+            octx.beginPath(); octx.moveTo(points[2].x, points[2].y); octx.lineTo(points[3].x, points[3].y); octx.stroke();
+
+            const { tpa, raw } = calcTPA(points);
+            drawAngleVisuals(octx, points[0], points[1], points[2], points[3], Math.max(1, base / 700), tpa, raw);
+
+            octx.font = `bold ${fs}px system-ui, sans-serif`;
+            for (const p of points) {
+                octx.beginPath();
+                octx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+                octx.fillStyle = "#ff0000";
+                octx.fill();
+                octx.lineWidth = Math.max(1, lw / 2);
+                octx.strokeStyle = "#ffffff";
+                octx.stroke();
+
+                octx.lineWidth = Math.max(2, lw * 0.8);
+                octx.strokeStyle = "#000000";
+                octx.strokeText(p.name, p.x + rad + 5, p.y - rad);
+                octx.fillStyle = "#ffffff";
+                octx.fillText(p.name, p.x + rad + 5, p.y - rad);
+            }
+
+            if (tpa !== null) {
+                const tfs = Math.max(22, Math.floor(base / 35));
+                octx.font = `bold ${tfs}px system-ui, sans-serif`;
+                octx.lineWidth = Math.max(3, lw);
+                octx.strokeStyle = "#000000";
+                octx.strokeText(`TPA: ${tpa.toFixed(1)}°`, 20, 20 + tfs);
+                octx.fillStyle = "#38bdf8";
+                octx.fillText(`TPA: ${tpa.toFixed(1)}°`, 20, 20 + tfs);
+            }
+
+            const a = document.createElement("a");
+            a.href = off.toDataURL("image/jpeg", 0.94);
+            a.download = `${DOWNLOAD_STEM}_wynik.jpg`;
+            a.click();
+        }
+
+        // ---------------- Lightbox lewego obrazu
+        let lbScale = 1, lbTx = 0, lbTy = 0, lbDrag = false, lbSx = 0, lbSy = 0;
+        const lb = document.getElementById("lightbox");
+        const lbStage = document.getElementById("lbStage");
+        const lbImg = document.getElementById("lbImg");
+        function lbApply() {
+            lbImg.style.transform = `translate(${lbTx}px, ${lbTy}px) scale(${lbScale})`;
+            document.getElementById("lbLabel").textContent = Math.round(lbScale * 100) + "%";
+        }
+        function lbReset() { lbScale = 1; lbTx = 0; lbTy = 0; lbApply(); }
+        function openLeftZoom() { lbImg.src = document.getElementById("imgLeft").src; lbReset(); lb.classList.add("open"); }
+        function closeLeftZoom() { lb.classList.remove("open"); }
+        function lbZoom(f) { lbScale = Math.min(8, Math.max(1, lbScale * f)); if (lbScale === 1) { lbTx = 0; lbTy = 0; } lbApply(); }
+        lbStage.addEventListener("wheel", e => { e.preventDefault(); lbZoom(e.deltaY < 0 ? 1.18 : 0.85); }, { passive: false });
+        lbStage.addEventListener("mousedown", e => { if (lbScale <= 1) return; lbDrag = true; lbSx = e.clientX - lbTx; lbSy = e.clientY - lbTy; lbStage.classList.add("dragging"); });
+        window.addEventListener("mousemove", e => { if (!lbDrag) return; lbTx = e.clientX - lbSx; lbTy = e.clientY - lbSy; lbApply(); });
+        window.addEventListener("mouseup", () => { lbDrag = false; lbStage.classList.remove("dragging"); });
+        window.addEventListener("keydown", e => { if (lb.classList.contains("open") && e.key === "Escape") closeLeftZoom(); });
+
+        bgImg.onload = () => { resizeCanvas(); updateUI(); };
+        bgImg.src = TARGET_SRC;
     </script>
 {% endblock %}

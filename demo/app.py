@@ -8,11 +8,12 @@ import numpy as np
 import onnxruntime as ort
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from openpyxl import Workbook
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
+from pydantic import BaseModel
 
 if getattr(sys, "frozen", False):
     BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
@@ -93,19 +94,74 @@ def preprocess(img: Image.Image, model_h: int, model_w: int):
     return np.ascontiguousarray(blob), scale, left, top
 
 
+def xray_bbox(im_rgb: Image.Image, thr: int = 10, color_thr: int = 18):
+    """Zwraca (x0, y0, x1, y1) nieczarnego prostokąta RTG z pominięciem kolorowych linii."""
+    r, g, b = im_rgb.split()
+    gray = im_rgb.convert("L")
+    d1 = ImageChops.difference(r, g)
+    d2 = ImageChops.difference(g, b)
+    d3 = ImageChops.difference(r, b)
+    color = ImageChops.lighter(ImageChops.lighter(d1, d2), d3)
+    bright_m = gray.point(lambda p: 255 if p > thr else 0)
+    gray_m = color.point(lambda p: 255 if p <= color_thr else 0)
+    bbox = ImageChops.darker(bright_m, gray_m).getbbox()
+    if bbox is None:
+        return (0, 0, im_rgb.width, im_rgb.height)
+    return bbox
+
+
 def crop_black_margins(img: Image.Image, thr: int = 10):
     """Jeśli obraz ma duże czarne pasy (np. zrzut ekranu 4254x1518), zwraca (wycinek, ox, oy)."""
-    bbox = img.convert("L").point(lambda p: 255 if p > thr else 0).getbbox()
-    if bbox is None:
-        return img, 0, 0
+    bbox = xray_bbox(img, thr=thr)
     x0, y0, x1, y1 = bbox
     bw, bh = x1 - x0, y1 - y0
     if bw < 64 or bh < 64:
         return img, 0, 0
-    # Kadrujemy tylko wtedy, gdy czarne pasy zajmują ponad 15% szerokości lub wysokości
     if bw < img.width * 0.85 or bh < img.height * 0.85:
         return img.crop((x0, y0, x1, y1)), x0, y0
     return img, 0, 0
+
+
+def map_points_lines_to_clean(lines_img: Image.Image, clean_img: Image.Image, pts_lines: list[tuple[float, float]]):
+    """Przenosi punkty wykryte na obrazie z liniami na odpowiadające piksele obrazu czystego."""
+    cx0, cy0, cx1, cy1 = xray_bbox(clean_img)
+    lx0, ly0, lx1, ly1 = xray_bbox(lines_img)
+
+    cw, ch = max(1, cx1 - cx0), max(1, cy1 - cy0)
+    lw, lh = max(1, lx1 - lx0), max(1, ly1 - ly0)
+    scale = (lw / cw + lh / ch) / 2.0
+
+    # Doprecyzowanie położenia czystego RTG wewnątrz obrazu z liniami (matchTemplate)
+    clean_gray = np.asarray(clean_img.crop((cx0, cy0, cx1, cy1)).convert("L"))
+    lines_gray = np.asarray(lines_img.convert("L"))
+    tw, th = max(1, round(cw * scale)), max(1, round(ch * scale))
+    tmpl = cv2.resize(clean_gray, (tw, th), interpolation=cv2.INTER_AREA)
+
+    pad = 25
+    sy0 = max(0, ly0 - pad)
+    sx0 = max(0, lx0 - pad)
+    sy1 = min(lines_gray.shape[0], ly0 + th + pad)
+    sx1 = min(lines_gray.shape[1], lx0 + tw + pad)
+    search = lines_gray[sy0:sy1, sx0:sx1]
+
+    if search.shape[0] >= th and search.shape[1] >= tw:
+        res = cv2.matchTemplate(search, tmpl, cv2.TM_CCOEFF_NORMED)
+        _, _, _, max_loc = cv2.minMaxLoc(res)
+        ox = sx0 + max_loc[0]
+        oy = sy0 + max_loc[1]
+        ref_w, ref_h = float(tw), float(th)
+    else:
+        ox, oy = lx0, ly0
+        ref_w, ref_h = float(lw), float(lh)
+
+    mapped = []
+    for xl, yl in pts_lines:
+        xc = cx0 + (xl - ox) * (cw / ref_w)
+        yc = cy0 + (yl - oy) * (ch / ref_h)
+        xc = float(np.clip(xc, 0, clean_img.width))
+        yc = float(np.clip(yc, 0, clean_img.height))
+        mapped.append((xc, yc))
+    return mapped
 
 
 def detect(img: Image.Image, model_file: str):
@@ -148,8 +204,8 @@ def calc_tpa(pts):
     return round(tpa, 1), round(theta, 1)
 
 
-def build_excel_base64(filename: str, model_label: str, width: int, height: int,
-                       tpa_angle, raw_angle, points: list[dict]) -> str:
+def build_excel_bytes(filename: str, model_label: str, width: int, height: int,
+                      tpa_angle, raw_angle, points: list[dict]) -> bytes:
     wb = Workbook()
     ws = wb.active
     ws.title = "Pomiar TPA"
@@ -164,16 +220,44 @@ def build_excel_base64(filename: str, model_label: str, width: int, height: int,
     ws.append([])
     ws.append(["Punkt", "X [px]", "Y [px]", "Pewność [%]"])
     for p in points:
-        ws.append([p["name"], p["x"], p["y"], p["conf"]])
+        ws.append([p["name"], p["x"], p["y"], p.get("conf", "")])
 
     buf = io.BytesIO()
     wb.save(buf)
+    return buf.getvalue()
+
+
+def img_to_jpeg_base64(img: Image.Image) -> str:
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=92)
     return base64.b64encode(buf.getvalue()).decode("utf-8")
+
+
+def draw_overlay(img: Image.Image, pts: list[tuple[float, float]], tpa_angle):
+    annotated = img.copy()
+    if len(pts) < 4:
+        return annotated
+    draw = ImageDraw.Draw(annotated)
+    base = min(annotated.width, annotated.height)
+    s = max(2, base // 450)
+    font = get_font(max(16, base // 55))
+
+    draw.line([pts[0], pts[1]], fill=(255, 200, 0), width=s)
+    draw.line([pts[2], pts[3]], fill=(0, 255, 0), width=s)
+    for name, (x, y) in zip(NAMES, pts):
+        rad = max(4, round(s * 1.4))
+        draw.ellipse([x - rad, y - rad, x + rad, y + rad],
+                     fill=(255, 0, 0), outline=(255, 255, 255), width=max(1, s // 2))
+        draw.text((x + rad + 5, y - rad), name, font=font, fill=(255, 255, 255),
+                  stroke_width=2, stroke_fill=(0, 0, 0))
+    if tpa_angle is not None:
+        draw.text((20, 20), f"TPA: {tpa_angle:.1f}°", font=get_font(max(22, base // 35)),
+                  fill=(56, 189, 248), stroke_width=3, stroke_fill=(0, 0, 0))
+    return annotated
 
 
 # ------------------------------------------------------------------ aplikacja
 app = FastAPI()
-
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
 
@@ -199,7 +283,7 @@ async def home(request: Request):
     )
 
 
-@app.post("/api/submit")
+@app.post("/api/submit", response_class=HTMLResponse)
 async def handle_form(
     request: Request,
     file: UploadFile = File(...),
@@ -212,10 +296,8 @@ async def handle_form(
 
     contents = await file.read()
     input_image = ImageOps.exif_transpose(Image.open(io.BytesIO(contents))).convert("RGB")
-
     det = await run_in_threadpool(detect, input_image, selected_model)
 
-    annotated_image = input_image.copy()
     points = []
     tpa_angle = None
     raw_angle = None
@@ -224,7 +306,6 @@ async def handle_form(
         xs, ys, confs = det
         pts = [(float(x), float(y)) for x, y in zip(xs, ys)]
         tpa_angle, raw_angle = calc_tpa(pts)
-
         points = [
             {
                 "name": name,
@@ -235,53 +316,21 @@ async def handle_form(
             for name, (x, y), c in zip(NAMES, pts, confs)
         ]
 
-        draw = ImageDraw.Draw(annotated_image)
-        base = min(annotated_image.width, annotated_image.height)
-        s = max(2, base // 450)
-        font = get_font(max(16, base // 55))
-
-        draw.line([pts[0], pts[1]], fill=(255, 200, 0), width=s)
-        draw.line([pts[2], pts[3]], fill=(0, 255, 0), width=s)
-
-        for name, (x, y) in zip(NAMES, pts):
-            rad = max(4, round(s * 1.4))
-            draw.ellipse([x - rad, y - rad, x + rad, y + rad], fill=(255, 0, 0), outline=(255, 255, 255), width=max(1, s // 2))
-            draw.text((x + rad + 5, y - rad), name, font=font, fill=(255, 255, 255),
-                      stroke_width=2, stroke_fill=(0, 0, 0))
-
-        if tpa_angle is not None:
-            label = f"TPA: {tpa_angle:.1f}°"
-            draw.text((20, 20), label, font=get_font(max(22, base // 35)),
-                      fill=(56, 189, 248), stroke_width=3, stroke_fill=(0, 0, 0))
-
-    buffer = io.BytesIO()
-    annotated_image.save(buffer, format="JPEG")
-    encoded_string = base64.b64encode(buffer.getvalue()).decode("utf-8")
-
-    orig_buf = io.BytesIO()
-    input_image.save(orig_buf, format="JPEG")
-    orig_base64 = base64.b64encode(orig_buf.getvalue()).decode("utf-8")
-
+    clean_b64 = img_to_jpeg_base64(input_image)
     model_label = MODEL_LABELS.get(selected_model, selected_model)
-    excel_base64 = build_excel_base64(
-        filename=file.filename or "obraz.jpg",
-        model_label=model_label,
-        width=input_image.width,
-        height=input_image.height,
-        tpa_angle=tpa_angle,
-        raw_angle=raw_angle,
-        points=points,
-    )
-    stem = Path(file.filename or "wynik").stem
+    fname = file.filename or "obraz.jpg"
 
     return templates.TemplateResponse(
         request=request,
         name="result.html",
         context={
-            "image_base64": encoded_string,
-            "orig_image_base64": orig_base64,
-            "excel_base64": excel_base64,
-            "download_stem": stem,
+            "mode": "single",
+            "left_title": "Oryginał",
+            "right_title": "Wynik detekcji (przeciągaj punkty lub linie)",
+            "left_image_base64": clean_b64,
+            "target_image_base64": clean_b64,
+            "filename": fname,
+            "download_stem": Path(fname).stem,
             "mime_type": "image/jpeg",
             "points": points,
             "has_conf": bool(points),
@@ -291,4 +340,150 @@ async def handle_form(
             "raw_angle": raw_angle,
             "model_used": model_label,
         },
+    )
+
+
+@app.post("/api/submit-pair", response_class=HTMLResponse)
+async def handle_pair_form(
+    request: Request,
+    clean_file: UploadFile = File(...),
+    lines_file: UploadFile = File(...),
+    direction: str = Form(default="lines_to_clean"),
+    model_name: str = Form(default=""),
+):
+    models = list_models()
+    if not models:
+        raise HTTPException(status_code=500, detail="Brak plików .onnx w folderze demo/models/")
+    available_files = [m["file"] for m in models]
+
+    if direction not in {"lines_to_clean", "clean_to_lines"}:
+        direction = "lines_to_clean"
+
+    preferred = "kostek-lines.onnx" if direction == "lines_to_clean" else "kostek-v5s.onnx"
+    if model_name and model_name in available_files:
+        selected_model = model_name
+    elif preferred in available_files:
+        selected_model = preferred
+    else:
+        selected_model = available_files[0]
+
+    clean_bytes = await clean_file.read()
+    lines_bytes = await lines_file.read()
+    clean_img = ImageOps.exif_transpose(Image.open(io.BytesIO(clean_bytes))).convert("RGB")
+    lines_img = ImageOps.exif_transpose(Image.open(io.BytesIO(lines_bytes))).convert("RGB")
+    lines_crop, lox, loy = crop_black_margins(lines_img)
+
+    points = []
+    tpa_angle = None
+    raw_angle = None
+
+    if direction == "lines_to_clean":
+        # Wykrycie na zdjęciu z liniami -> przeniesienie na czyste RTG
+        det = await run_in_threadpool(detect, lines_img, selected_model)
+        ref_preview = lines_crop
+        target_img = clean_img
+        if det is not None:
+            xs, ys, confs = det
+            pts_src = [(float(x), float(y)) for x, y in zip(xs, ys)]
+            tpa_src, _ = calc_tpa(pts_src)
+            ref_preview = draw_overlay(lines_crop, [(x - lox, y - loy) for x, y in pts_src], tpa_src)
+            pts_dst = await run_in_threadpool(map_points_lines_to_clean, lines_img, clean_img, pts_src)
+            tpa_angle, raw_angle = calc_tpa(pts_dst)
+            points = [
+                {
+                    "name": name,
+                    "x": round(x, 1),
+                    "y": round(y, 1),
+                    "conf": int(round(min(max(float(c), 0.0), 1.0) * 100)),
+                }
+                for name, (x, y), c in zip(NAMES, pts_dst, confs)
+            ]
+        left_title = "Obraz z liniami (wykrycie AI)"
+        right_title = "Obraz czysty (przeniesione punkty – przeciągaj P1–P4)"
+        fname = clean_file.filename or "czysty.png"
+        transfer_label = "transfer: z linii → na czyste"
+    else:
+        # Wykrycie na czystym RTG -> przeniesienie na wykadrowane zdjęcie z liniami
+        det = await run_in_threadpool(detect, clean_img, selected_model)
+        ref_preview = clean_img
+        target_img = lines_crop
+        if det is not None:
+            xs, ys, confs = det
+            pts_src = [(float(x), float(y)) for x, y in zip(xs, ys)]
+            tpa_src, _ = calc_tpa(pts_src)
+            ref_preview = draw_overlay(clean_img, pts_src, tpa_src)
+            pts_dst = await run_in_threadpool(map_points_lines_to_clean, clean_img, lines_crop, pts_src)
+            tpa_angle, raw_angle = calc_tpa(pts_dst)
+            points = [
+                {
+                    "name": name,
+                    "x": round(x, 1),
+                    "y": round(y, 1),
+                    "conf": int(round(min(max(float(c), 0.0), 1.0) * 100)),
+                }
+                for name, (x, y), c in zip(NAMES, pts_dst, confs)
+            ]
+        left_title = "Obraz czysty (wykrycie AI)"
+        right_title = "Obraz z liniami (przeniesione punkty – przeciągaj P1–P4)"
+        fname = lines_file.filename or "z_liniami.jpg"
+        transfer_label = "transfer: z czystego → na linie"
+
+    model_label = MODEL_LABELS.get(selected_model, selected_model)
+
+    return templates.TemplateResponse(
+        request=request,
+        name="result.html",
+        context={
+            "mode": "pair",
+            "left_title": left_title,
+            "right_title": right_title,
+            "left_image_base64": img_to_jpeg_base64(ref_preview),
+            "target_image_base64": img_to_jpeg_base64(target_img),
+            "filename": fname,
+            "download_stem": Path(fname).stem,
+            "mime_type": "image/jpeg",
+            "points": points,
+            "has_conf": bool(points),
+            "width": target_img.width,
+            "height": target_img.height,
+            "tpa_angle": tpa_angle,
+            "raw_angle": raw_angle,
+            "model_used": f"{model_label} ({transfer_label})",
+        },
+    )
+
+
+class ExportPoint(BaseModel):
+    name: str
+    x: float
+    y: float
+    conf: int | None = None
+
+
+class ExportPayload(BaseModel):
+    filename: str
+    model_used: str
+    width: int
+    height: int
+    points: list[ExportPoint]
+
+
+@app.post("/api/export/xlsx")
+async def export_xlsx(payload: ExportPayload):
+    pts = [(p.x, p.y) for p in payload.points]
+    tpa_angle, raw_angle = calc_tpa(pts)
+    data = build_excel_bytes(
+        filename=payload.filename,
+        model_label=payload.model_used,
+        width=payload.width,
+        height=payload.height,
+        tpa_angle=tpa_angle,
+        raw_angle=raw_angle,
+        points=[p.model_dump() for p in payload.points],
+    )
+    stem = Path(payload.filename or "wynik").stem
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{stem}_tpa.xlsx"'},
     )

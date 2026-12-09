@@ -4,12 +4,22 @@
 
 {% block content %}
     <h1>Analiza zdjęcia RTG</h1>
-    <p class="subtitle">Wybierz model detekcji i prześlij boczne zdjęcie piszczeli, aby wyznaczyć punkty P1–P4 oraz kąt TPA.</p>
+    <p class="subtitle">Wybierz tryb pracy: analiza pojedynczego zdjęcia lub transfer wykrytych punktów ze zdjęcia z liniami na czyste RTG.</p>
 
-    <form id="uploadForm" action="/api/submit" method="post" enctype="multipart/form-data">
+    <div class="mode-tabs" role="tablist">
+        <button type="button" class="mode-tab active" id="tabSingle" onclick="setMode('single')">
+            Jedno zdjęcie RTG
+        </button>
+        <button type="button" class="mode-tab" id="tabPair" onclick="setMode('pair')">
+            Dwa zdjęcia (czyste + z liniami)
+        </button>
+    </div>
+
+    <!-- TRYB 1: POJEDYNCZE ZDJĘCIE -->
+    <form id="singleForm" action="/api/submit" method="post" enctype="multipart/form-data">
         <div class="field">
-            <label for="model_name">Model detekcji (ONNX)</label>
-            <select name="model_name" id="model_name">
+            <label for="model_name_single">Model detekcji (ONNX)</label>
+            <select name="model_name" id="model_name_single">
                 {% for m in models %}
                     <option value="{{ m.file }}">{{ m.label }}</option>
                 {% endfor %}
@@ -18,50 +28,129 @@
 
         <div class="field">
             <label>Zdjęcie RTG</label>
-            <div id="dropzone" class="dropzone">
-                <input id="fileInput" type="file" name="file" accept="image/*" required>
+            <div class="dropzone" id="dzSingle">
+                <input id="fileSingle" type="file" name="file" accept="image/*" required>
                 <div class="dropzone-icon">⬆</div>
                 <div class="dropzone-title">Kliknij lub przeciągnij zdjęcie RTG tutaj</div>
                 <div class="dropzone-hint">Obsługiwane formaty: PNG, JPG, WEBP, TIFF (bez zapisu na dysku)</div>
             </div>
-
-            <div id="filePreview" class="file-preview">
-                <img id="previewThumb" src="" alt="Miniatura">
+            <div id="prevSingle" class="file-preview">
+                <img id="thumbSingle" src="" alt="Miniatura">
                 <div>
-                    <div id="previewName" style="font-weight: 600; font-size: 0.9rem;"></div>
-                    <div id="previewSize" class="points-note" style="margin: 2px 0 0;"></div>
+                    <div id="nameSingle" style="font-weight: 600; font-size: 0.9rem;"></div>
+                    <div id="sizeSingle" class="points-note" style="margin: 2px 0 0;"></div>
                 </div>
             </div>
         </div>
 
-        <button id="submitBtn" type="submit" class="btn-full">Analizuj zdjęcie w pamięci</button>
+        <button id="btnSingle" type="submit" class="btn-full">Analizuj zdjęcie w pamięci</button>
+    </form>
+
+    <!-- TRYB 2: DWA ZDJĘCIA (W OBIE STRONY) -->
+    <form id="pairForm" action="/api/submit-pair" method="post" enctype="multipart/form-data" style="display: none;">
+        <div class="field">
+            <label for="pair_direction">Kierunek przenoszenia punktów</label>
+            <select name="direction" id="pair_direction" onchange="onDirectionChange()">
+                <option value="lines_to_clean" selected>Wykryj na zdjęciu z liniami → przenieś na czyste RTG</option>
+                <option value="clean_to_lines">Wykryj na czystym RTG → przenieś na zdjęcie z liniami</option>
+            </select>
+        </div>
+
+        <div class="field">
+            <label for="model_name_pair">Model detekcji (ONNX)</label>
+            <select name="model_name" id="model_name_pair">
+                {% for m in models %}
+                    <option value="{{ m.file }}" {% if m.file == 'kostek-lines.onnx' %}selected{% endif %}>{{ m.label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+
+        <div class="field">
+            <label>Zdjęcie z liniami (RTG z pomiarami lekarza)</label>
+            <div class="dropzone" id="dzLines">
+                <input id="fileLines" type="file" name="lines_file" accept="image/*" required>
+                <div class="dropzone-icon">📐</div>
+                <div class="dropzone-title">Wybierz zdjęcie RTG z narysowanymi liniami</div>
+                <div class="dropzone-hint">Obsługuje także szerokie zrzuty z czarnymi pasami (np. 4254×1518)</div>
+            </div>
+            <div id="prevLines" class="file-preview">
+                <img id="thumbLines" src="" alt="Miniatura">
+                <div>
+                    <div id="nameLines" style="font-weight: 600; font-size: 0.9rem;"></div>
+                    <div id="sizeLines" class="points-note" style="margin: 2px 0 0;"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="field">
+            <label>Zdjęcie czyste (RTG bez linii lekarza)</label>
+            <div class="dropzone" id="dzClean">
+                <input id="fileClean" type="file" name="clean_file" accept="image/*" required>
+                <div class="dropzone-icon">🦴</div>
+                <div class="dropzone-title">Wybierz odpowiadające czyste zdjęcie RTG</div>
+                <div class="dropzone-hint">To samo zdjęcie bez linii lekarza</div>
+            </div>
+            <div id="prevClean" class="file-preview">
+                <img id="thumbClean" src="" alt="Miniatura">
+                <div>
+                    <div id="nameClean" style="font-weight: 600; font-size: 0.9rem;"></div>
+                    <div id="sizeClean" class="points-note" style="margin: 2px 0 0;"></div>
+                </div>
+            </div>
+        </div>
+
+        <button id="btnPair" type="submit" class="btn-full btn-green">Wykryj i przenieś punkty</button>
     </form>
 
     <script>
-        const input = document.getElementById("fileInput");
-        const dz = document.getElementById("dropzone");
-        const preview = document.getElementById("filePreview");
-        const thumb = document.getElementById("previewThumb");
-        const pName = document.getElementById("previewName");
-        const pSize = document.getElementById("previewSize");
-        const form = document.getElementById("uploadForm");
-        const btn = document.getElementById("submitBtn");
-
-        function showFile(file) {
-            if (!file) return;
-            pName.textContent = file.name;
-            pSize.textContent = (file.size / 1024).toFixed(0) + " KB";
-            thumb.src = URL.createObjectURL(file);
-            preview.classList.add("visible");
+        function setMode(mode) {
+            const isSingle = mode === "single";
+            document.getElementById("singleForm").style.display = isSingle ? "block" : "none";
+            document.getElementById("pairForm").style.display = isSingle ? "none" : "block";
+            document.getElementById("tabSingle").classList.toggle("active", isSingle);
+            document.getElementById("tabPair").classList.toggle("active", !isSingle);
         }
 
-        input.addEventListener("change", () => showFile(input.files[0]));
-        ["dragenter", "dragover"].forEach(ev => dz.addEventListener(ev, () => dz.classList.add("dragover")));
-        ["dragleave", "drop"].forEach(ev => dz.addEventListener(ev, () => dz.classList.remove("dragover")));
+        function onDirectionChange() {
+            const dir = document.getElementById("pair_direction").value;
+            const sel = document.getElementById("model_name_pair");
+            const wanted = dir === "lines_to_clean" ? "kostek-lines.onnx" : "kostek-v5s.onnx";
+            if ([...sel.options].some(o => o.value === wanted)) sel.value = wanted;
+        }
 
-        form.addEventListener("submit", () => {
-            btn.disabled = true;
-            btn.textContent = "Analizuję zdjęcie RTG…";
+        function bindDropzone(inputId, dzId, prevId, thumbId, nameId, sizeId) {
+            const inp = document.getElementById(inputId);
+            const dz = document.getElementById(dzId);
+            const prev = document.getElementById(prevId);
+            const thumb = document.getElementById(thumbId);
+            const nm = document.getElementById(nameId);
+            const sz = document.getElementById(sizeId);
+
+            inp.addEventListener("change", () => {
+                const file = inp.files[0];
+                if (!file) return;
+                nm.textContent = file.name;
+                sz.textContent = (file.size / 1024).toFixed(0) + " KB";
+                thumb.src = URL.createObjectURL(file);
+                prev.classList.add("visible");
+            });
+            ["dragenter", "dragover"].forEach(ev => dz.addEventListener(ev, () => dz.classList.add("dragover")));
+            ["dragleave", "drop"].forEach(ev => dz.addEventListener(ev, () => dz.classList.remove("dragover")));
+        }
+
+        bindDropzone("fileSingle", "dzSingle", "prevSingle", "thumbSingle", "nameSingle", "sizeSingle");
+        bindDropzone("fileLines", "dzLines", "prevLines", "thumbLines", "nameLines", "sizeLines");
+        bindDropzone("fileClean", "dzClean", "prevClean", "thumbClean", "nameClean", "sizeClean");
+
+        document.getElementById("singleForm").addEventListener("submit", () => {
+            const b = document.getElementById("btnSingle");
+            b.disabled = true;
+            b.textContent = "Analizuję zdjęcie RTG…";
+        });
+        document.getElementById("pairForm").addEventListener("submit", () => {
+            const b = document.getElementById("btnPair");
+            b.disabled = true;
+            b.textContent = "Wykrywam i przenoszę punkty na czyste RTG…";
         });
     </script>
 {% endblock %}

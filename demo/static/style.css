@@ -118,6 +118,81 @@ h2 {
     font-size: 0.92rem;
 }
 
+.mode-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    padding: 5px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    margin-bottom: 20px;
+}
+
+.mode-tab {
+    background: transparent;
+    color: var(--muted);
+    box-shadow: none;
+    padding: 10px 12px;
+    font-size: 0.86rem;
+    border-radius: 8px;
+}
+
+.mode-tab.active {
+    background: var(--card-2);
+    color: var(--primary);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.canvas-toolbar {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+    padding: 8px 12px;
+    background: var(--card-2);
+    border-bottom: 1px solid var(--border);
+}
+
+.canvas-toolbar button {
+    padding: 5px 10px;
+    font-size: 0.78rem;
+    box-shadow: none;
+}
+
+.editor-wrap {
+    position: relative;
+    width: 100%;
+    height: 620px;
+    background: #000;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.editor-wrap canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+}
+
+.badge-edited {
+    display: none;
+    font-size: 0.74rem;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #fcd34d;
+    margin-left: 8px;
+}
+
+.badge-edited.visible {
+    display: inline-block;
+}
+
 .field {
     text-align: left;
     margin-bottom: 18px;
@@ -307,9 +382,9 @@ button:disabled {
 }
 
 .compare-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-    gap: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
     margin: 10px 0 18px;
 }
 
